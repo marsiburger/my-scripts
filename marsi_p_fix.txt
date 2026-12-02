@@ -1,6 +1,5 @@
 
-loadstring(game:HttpGet("https://raw.githubusercontent.com/marsiburger/my-scripts/refs/heads/main/Untitled.txt"))()
-
+loadstring(game:HttpGet('https://raw.githubusercontent.com/marsiburger/my-scripts/refs/heads/main/Untitled.txt'))()
 
 do
     if Apps.TradeHistoryApp._ORIGINAL_create_trade_frame then
