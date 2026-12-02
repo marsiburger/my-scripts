@@ -1,0 +1,330 @@
+if _G.MarsiFriendshipFinalLoaded then
+    return
+end
+_G.MarsiFriendshipFinalLoaded = true
+local Services = {
+    Players = game:GetService('Players'),
+    ReplicatedStorage = game:GetService('ReplicatedStorage'),
+    RunService = game:GetService('RunService'),
+    UserInputService = game:GetService('UserInputService'),
+    TweenService = game:GetService('TweenService'),
+    HttpService = game:GetService('HttpService'),
+    Chat = game:GetService('Chat')
+}
+pcall(function()
+    setthreadidentity(2)
+end)
+local fakePlayerIds = {}
+_G.fakePlayerIds = fakePlayerIds
+task.spawn(function()
+    task.wait(0.1)
+    local SettingsHelper = require(Services.ReplicatedStorage:WaitForChild('Fsys')).load('SettingsHelper')
+    local original_get_setting_server = SettingsHelper.get_setting_server
+    SettingsHelper.get_setting_server = function(player, settingName, ...)
+        if player and player.UserId then
+            if fakePlayerIds[player.UserId] then return false end
+            if not Services.Players:GetPlayerByUserId(player.UserId) then return false end
+        end
+        local args = { ... }
+        local success, result = pcall(function()
+            return original_get_setting_server(player, settingName, table.unpack(args))
+        end)
+        if success then return result else return false end
+    end
+end)
+task.spawn(function()
+    task.wait(0.1)
+    local FamilyHelper = require(Services.ReplicatedStorage:WaitForChild('Fsys')).load('FamilyHelper')
+    local original_are_friends_family = FamilyHelper.are_friends_family
+    local original_is_my_friend_or_family = FamilyHelper.is_my_friend_or_family
+    local original_are_family_because_friends = FamilyHelper.are_family_because_friends
+    local original_is_my_family_because_friend = FamilyHelper.is_my_family_because_friend
+    FamilyHelper.are_friends_family = function(player1, player2)
+        if player1 and player2 and (fakePlayerIds[player1.UserId] or fakePlayerIds[player2.UserId]) then return true end
+        return original_are_friends_family(player1, player2)
+    end
+    FamilyHelper.is_my_friend_or_family = function(player)
+        if player and fakePlayerIds[player.UserId] then return true end
+        return original_is_my_friend_or_family(player)
+    end
+    FamilyHelper.are_family_because_friends = function(player1, player2)
+        if player1 and player2 and (fakePlayerIds[player1.UserId] or fakePlayerIds[player2.UserId]) then return true end
+        return original_are_family_because_friends(player1, player2)
+    end
+    FamilyHelper.is_my_family_because_friend = function(player)
+        if player and fakePlayerIds[player.UserId] then return true end
+        return original_is_my_family_because_friend(player)
+    end
+end)
+local Fsys = require(Services.ReplicatedStorage:WaitForChild('Fsys'))
+local Modules = {
+    UIManager = Fsys.load('UIManager'),
+    ClientData = Fsys.load('ClientData'),
+    TableUtil = Fsys.load('TableUtil'),
+    RouterClient = Fsys.load('RouterClient'),
+    InventoryDB = Fsys.load('InventoryDB'),
+    animationManager = Fsys.load('AnimationManager'),
+    ColorThemeManager = Fsys.load('ColorThemeManager')
+}
+if Modules.UIManager.wait_for_initialization then
+    Modules.UIManager:wait_for_initialization()
+else
+    task.wait(2)
+end
+local Apps = {
+    TradeApp = Modules.UIManager.apps.TradeApp,
+    BackpackApp = Modules.UIManager.apps.BackpackApp,
+    DialogApp = Modules.UIManager.apps.DialogApp,
+    HintApp = Modules.UIManager.apps.HintApp,
+    SettingsApp = Modules.UIManager.apps.SettingsApp,
+    PlayerProfileApp = Modules.UIManager.apps.PlayerProfileApp,
+    TradeHistoryApp = Modules.UIManager.apps.TradeHistoryApp,
+    TradePreviewApp = Modules.UIManager.apps.TradePreviewApp
+ }
+
+-- === Блокировка окна "New Pets Discovered!" ===
+-- Окно находится по заголовку и закрывается в том же кадре, в котором появляется,
+-- поэтому на экране его не видно. Другие окна не трогаются.
+task.spawn(function()
+    pcall(function()
+        local UIM = Modules.UIManager
+        local PlayerGui = Services.Players.LocalPlayer:WaitForChild("PlayerGui")
+        local origSetVis = UIM.set_app_visibility
+        local discoverLabels = {}   -- заголовки "New Pets Discovered!"
+        local alwaysBlocked = {}    -- окна, у которых в названии есть "Discover"
+        local forcedOff = {}        -- окна, которые мы выключили
+
+        local function isDiscoverText(t)
+            if type(t) ~= "string" then return false end
+            return string.lower(t):find("new[%s%a]*discovered") ~= nil
+        end
+        local function rootGui(inst)
+            local cur = inst
+            while cur and cur.Parent and cur.Parent ~= PlayerGui do cur = cur.Parent end
+            if cur and cur.Parent == PlayerGui and cur:IsA("LayerCollector") then return cur end
+            return nil
+        end
+        local function isShown(inst)
+            local cur = inst
+            while cur and cur ~= PlayerGui do
+                if cur:IsA("GuiObject") and not cur.Visible then return false end
+                if cur:IsA("LayerCollector") and not cur.Enabled then return false end
+                cur = cur.Parent
+            end
+            return cur == PlayerGui
+        end
+        local function appIsVisible(name)
+            local ok, vis = pcall(function() return UIM.is_visible and UIM.is_visible(name) end)
+            return ok and vis == true
+        end
+        local function hideGui(gui)
+            if not gui then return end
+            forcedOff[gui] = true
+            if type(origSetVis) == "function" and appIsVisible(gui.Name) then
+                pcall(origSetVis, gui.Name, false)
+            end
+            if gui:IsA("ScreenGui") then gui.Enabled = false end
+        end
+        local function checkLabel(inst)
+            if discoverLabels[inst] then return end
+            if (inst:IsA("TextLabel") or inst:IsA("TextButton")) and isDiscoverText(inst.Text) then
+                discoverLabels[inst] = true
+                inst.Destroying:Connect(function() discoverLabels[inst] = nil end)
+            end
+        end
+        local function scanGui(gui)
+            for _, d in ipairs(gui:GetDescendants()) do checkLabel(d) end
+        end
+        local function guiHasDiscoverTitle(gui)
+            for label in pairs(discoverLabels) do
+                if label:IsDescendantOf(gui) and isDiscoverText(label.Text) then return true end
+            end
+            return false
+        end
+        local function enforce()
+            for label in pairs(discoverLabels) do
+                if label.Parent and isDiscoverText(label.Text) and isShown(label) then
+                    local gui = rootGui(label)
+                    if gui and type(UIM.apps) == "table" and UIM.apps[gui.Name] then
+                        hideGui(gui)
+                    elseif gui then
+                        -- заголовок лежит в общем экране: прячем только саму панель
+                        local cur = label
+                        while cur and cur.Parent ~= gui do cur = cur.Parent end
+                        if cur and cur:IsA("GuiObject") then cur.Visible = false end
+                    end
+                end
+            end
+            for gui in pairs(alwaysBlocked) do
+                if gui.Parent and gui:IsA("ScreenGui") and gui.Enabled and appIsVisible(gui.Name) then
+                    hideGui(gui)
+                end
+            end
+            -- если игра использует это же окно для чего-то другого, возвращаем его
+            for gui in pairs(forcedOff) do
+                if not gui.Parent then
+                    forcedOff[gui] = nil
+                elseif not alwaysBlocked[gui] and appIsVisible(gui.Name) and not guiHasDiscoverTitle(gui) then
+                    forcedOff[gui] = nil
+                    if gui:IsA("ScreenGui") then gui.Enabled = true end
+                end
+            end
+        end
+
+        -- окна, у которых само название говорит о "Discover"
+        if type(UIM.apps) == "table" then
+            for name in pairs(UIM.apps) do
+                if type(name) == "string" and string.lower(name):find("discover") then
+                    local gui = PlayerGui:FindFirstChild(name)
+                    if gui then alwaysBlocked[gui] = true end
+                end
+            end
+        end
+        -- заголовки, которые уже есть в интерфейсе
+        scanGui(PlayerGui)
+        -- новые элементы интерфейса
+        PlayerGui.DescendantAdded:Connect(function(inst)
+            if inst:IsA("TextLabel") or inst:IsA("TextButton") then
+                checkLabel(inst)
+                task.defer(function()
+                    if inst.Parent then checkLabel(inst); enforce() end
+                end)
+            end
+        end)
+        -- окно включилось напрямую
+        local function watchScreenGui(gui)
+            if gui:IsA("ScreenGui") then
+                gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+                    if gui.Enabled then scanGui(gui); enforce() end
+                end)
+            end
+        end
+        for _, gui in ipairs(PlayerGui:GetChildren()) do watchScreenGui(gui) end
+        PlayerGui.ChildAdded:Connect(watchScreenGui)
+        -- окно открывается через UIManager
+        if type(origSetVis) == "function" then
+            UIM.set_app_visibility = function(...)
+                local args = table.pack(...)
+                local result = table.pack(origSetVis(...))
+                local name, vis = args[1], args[2]
+                if name == UIM then name, vis = args[2], args[3] end
+                if vis and type(name) == "string" then
+                    local gui = PlayerGui:FindFirstChild(name)
+                    if gui then
+                        scanGui(gui)
+                        enforce()
+                        task.defer(function() scanGui(gui); enforce() end)
+                    end
+                end
+                return table.unpack(result, 1, result.n)
+            end
+        end
+        -- проверка перед каждым кадром
+        Services.RunService.RenderStepped:Connect(function()
+            if next(discoverLabels) or next(alwaysBlocked) then pcall(enforce) end
+        end)
+    end)
+end)
+local NegotiationFrame = Services.Players.LocalPlayer.PlayerGui.TradeApp.Frame.NegotiationFrame
+local ConfirmationFrame = Services.Players.LocalPlayer.PlayerGui.TradeApp.Frame.ConfirmationFrame
+
+
+local function FriendHighlight(FriendValue)
+    pcall(function()
+        local nf = NegotiationFrame
+        if not nf or not nf.Parent then return end
+        if nf:FindFirstChild("FriendHighlight") then
+            nf.FriendHighlight.Visible = FriendValue
+        end
+        if nf:FindFirstChild("FriendBorder") then
+            nf.FriendBorder.Visible = FriendValue
+        end
+        local pf = nf.Header and nf.Header.PartnerFrame
+        if pf then
+            if pf.NameLabel and pf.NameLabel.FriendLabel then
+                pf.NameLabel.FriendLabel.Visible = FriendValue
+            end
+            local ColorThemeManagerColor = Modules.ColorThemeManager.lookup(FriendValue and 'background' or 'saturated')
+            if pf.ProfileIcon then pf.ProfileIcon.ImageColor3 = ColorThemeManagerColor end
+            if pf.NameLabel then
+                pf.NameLabel.TextColor3 = ColorThemeManagerColor
+            end
+            if pf.Icon then
+                pf.Icon.Visible = FriendValue
+                pf.Icon.Image = 'rbxassetid://84667805159408'
+            end
+        end
+        if Apps.TradeApp and Apps.TradeApp.confirmation_partner_icon then
+            Apps.TradeApp.confirmation_partner_icon.Image = FriendValue and 'rbxassetid://84667805159408' or ''
+            Apps.TradeApp.confirmation_partner_icon.Visible = FriendValue
+        end
+    end)
+end
+
+
+
+do
+    local originalRemotes = {}
+    local routerInit
+    local routerInitIdx
+    for idx = 1, 30 do
+        local val = debug.getupvalue(Modules.RouterClient.init, idx)
+        if type(val) == "table" then
+            local isRemoteTable = false
+            for _, entry in pairs(val) do
+                if typeof(entry) == "Instance" and (entry:IsA("RemoteFunction") or entry:IsA("RemoteEvent")) then
+                    isRemoteTable = true
+                    break
+                end
+            end
+            if isRemoteTable then
+                routerInit = val
+                routerInitIdx = idx
+                break
+            end
+        end
+    end
+    if not routerInit then
+        warn("[MockTrade] Could not find RouterClient remotes upvalue - skipping tool hook")
+        return
+    end
+    for i, v in pairs(routerInit) do
+        v.Name = i
+        originalRemotes[i] = v
+    end
+    local spawnToys = Modules.ClientData.get("inventory").toys
+    local spawnLicenseUniqueId
+    for i, v in pairs(spawnToys) do
+        if v.id == "trade_license" then
+            spawnLicenseUniqueId = i
+            break
+        end
+    end
+    local function hookedEquip(player, uniqueId, ...)
+        if uniqueId == spawnLicenseUniqueId then
+            Modules.UIManager.set_app_visibility("TradeHistoryApp", true)
+        end
+        return originalRemotes["ToolAPI/Equip"](player, uniqueId, ...)
+    end
+    local function hookedUnequip(player, uniqueId)
+        if uniqueId == spawnLicenseUniqueId then
+            Modules.UIManager.set_app_visibility("TradeHistoryApp", false)
+        end
+        return originalRemotes["ToolAPI/Unequip"](player, uniqueId)
+    end
+    debug.setupvalue(Modules.RouterClient.init, routerInitIdx,
+        setmetatable({
+            ["ToolAPI/Equip"] = hookedEquip,
+            ["ToolAPI/Unequip"] = hookedUnequip,
+        }, {
+            __index = originalRemotes,
+            __newindex = function(t, k, v)
+                if k == "ToolAPI/Equip" or k == "ToolAPI/Unequip" then
+                    rawset(t, k, v)
+                else
+                    originalRemotes[k] = v
+                end
+            end
+        })
+    )
+end
